@@ -27,13 +27,6 @@ local GetContainerItemInfo = _G.GetContainerItemInfo or function(...)
 end
 local NUM_REAGENTBAG_SLOTS = _G.NUM_REAGENTBAG_SLOTS or 0
 
-local LE_ITEM_CLASS_CONSUMABLE_POTION = 1
-local LE_ITEM_CLASS_CONSUMABLE_ELIXIR = 2
-local LE_ITEM_CLASS_CONSUMABLE_FLASK = 3
-local LE_ITEM_CLASS_CONSUMABLE_FOOD = 5
-local LE_ITEM_CLASS_CONSUMABLE_BANDAGE = 7
-local LE_ITEM_CLASS_CONSUMABLE_OTHER = 8
-
 local function PlayerHasTransmogByItemInfo(itemLinkOrID)
 	-- Cata classic is specifically missing C_TransmogCollection.PlayerHasTransmogByItemInfo
 	if C_TransmogCollection.PlayerHasTransmogByItemInfo then
@@ -199,19 +192,31 @@ core.GET_ITEM_INFO_RECEIVED = core.BAG_UPDATE_DELAYED
 local never_consider = {
 	[40110] = true, -- Haunted Memento
 	[183616] = true, -- Accursed Keepsake
+}
+if WOW_PROJECT_ID == WOW_PROJECT_MAINLINE then
 	-- The nine greys a Shadowlands vendor takes in exchange for the three
 	-- Baubleworm pets. They look exactly like junk, and selling one costs you
 	-- the pet.
-	[36812] = true, -- Ground Gear (Ruby Baubleworm)
-	[62072] = true, -- Robble's Wobbly Staff (Ruby Baubleworm)
-	[67410] = true, -- Very Unlucky Rock (Ruby Baubleworm)
-	[11406] = true, -- Rotting Bear Carcass (Topaz Baubleworm)
-	[11944] = true, -- Dark Iron Baby Booties (Topaz Baubleworm)
-	[25402] = true, -- The Stoppable Force (Topaz Baubleworm)
-	[3300] = true, -- Rabbit's Foot (Turquoise Baubleworm)
-	[3670] = true, -- Large Slimy Bone (Turquoise Baubleworm)
-	[6150] = true, -- A Frayed Knot (Turquoise Baubleworm)
+	never_consider[36812] = true -- Ground Gear (Ruby Baubleworm)
+	never_consider[62072] = true -- Robble's Wobbly Staff (Ruby Baubleworm)
+	never_consider[67410] = true -- Very Unlucky Rock (Ruby Baubleworm)
+	never_consider[11406] = true -- Rotting Bear Carcass (Topaz Baubleworm)
+	never_consider[11944] = true -- Dark Iron Baby Booties (Topaz Baubleworm)
+	never_consider[25402] = true -- The Stoppable Force (Topaz Baubleworm)
+	never_consider[3300] = true -- Rabbit's Foot (Turquoise Baubleworm)
+	never_consider[3670] = true -- Large Slimy Bone (Turquoise Baubleworm)
+	never_consider[6150] = true -- A Frayed Knot (Turquoise Baubleworm)
+end
+
+local POTIONTYPES = {
+	[Enum.ItemConsumableSubclass.Potion] = true,
+	[Enum.ItemConsumableSubclass.Elixir] = true,
+	[Enum.ItemConsumableSubclass.Flasksphials] = true,
 }
+-- Draught only exists on retail; a nil table key would error
+if Enum.ItemConsumableSubclass.Draught then
+	POTIONTYPES[Enum.ItemConsumableSubclass.Draught] = true
+end
 local filters = {
 	-- Never consider
 	function(bag, slot, itemid)
@@ -227,7 +232,7 @@ local filters = {
 	end,
 	-- Low level consumables
 	function(bag, slot, itemid, quality, level, class, subclass)
-		if class ~= LE_ITEM_CLASS_CONSUMABLE or level == 0 or (player_level - level) <= 10 then
+		if class ~= Enum.ItemClass.Consumable or level == 0 or (player_level - level) <= 10 then
 			return
 		end
 		if slot_soulbound[encode_bagslot(bag, slot)] then
@@ -235,17 +240,17 @@ local filters = {
 			-- (mostly because of things like Oralius' Whispering Crystal, which is a bound blue reusable "consumable")
 			return
 		end
-		if subclass == LE_ITEM_CLASS_CONSUMABLE_FOOD and db.profile.low.food then
+		if subclass == Enum.ItemConsumableSubclass.Fooddrink and db.profile.low.food then
 			return true
 		end
-		if (subclass == LE_ITEM_CLASS_CONSUMABLE_POTION or subclass == LE_ITEM_CLASS_CONSUMABLE_ELIXIR or subclass == LE_ITEM_CLASS_CONSUMABLE_FLASK) and db.profile.low.potion then
+		if POTIONTYPES[subclass] and db.profile.low.potion then
 			return true
 		end
-		if subclass == LE_ITEM_CLASS_CONSUMABLE_BANDAGE and db.profile.low.bandage then
+		if subclass == Enum.ItemConsumableSubclass.Bandage and db.profile.low.bandage then
 			return true
 		end
 		-- Scrolls are lumped into "Other" now...
-		if subclass == LE_ITEM_CLASS_CONSUMABLE_OTHER and db.profile.low.scroll then
+		if (subclass == Enum.ItemConsumableSubclass.Other or subclass == Enum.ItemConsumableSubclass.Scroll) and db.profile.low.scroll then
 			return true
 		end
 	end,
