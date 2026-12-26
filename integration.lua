@@ -11,15 +11,18 @@ function f:RegisterAddonHook(addon, callback)
 		callback()
 	else
 		hooks[addon] = callback
+		self:RegisterEvent("ADDON_LOADED")
 	end
 end
 function f:ADDON_LOADED(addon)
 	if hooks[addon] then
 		hooks[addon]()
 		hooks[addon] = nil
+		if not next(hooks) then
+			self:UnregisterEvent("ADDON_LOADED")
+		end
 	end
 end
-f:RegisterEvent("ADDON_LOADED")
 
 -- Baganator
 
@@ -105,7 +108,9 @@ do
 		end
 		function refresh()
 			for _, frame in ipairs(frames) do
-				refresh_frame(frame)
+				if frame:IsShown() then
+					refresh_frame(frame)
+				end
 			end
 		end
 	elseif _G.ContainerFrame_Update then
@@ -122,7 +127,7 @@ do
 		function refresh()
 			for i = 1, NUM_CONTAINER_FRAMES do
 				local frame = _G["ContainerFrame" .. i]
-				if frame then
+				if frame and frame:IsShown() then
 					refresh_frame(frame)
 				end
 			end
