@@ -107,6 +107,7 @@ end)
 button:Hide()
 
 local function update_button()
+	if not core.at_merchant then return end
 	button:ClearAllPoints()
 	if db.blizzard and MerchantSellAllJunkButton then
 		button:SetAllPoints(MerchantSellAllJunkButton)

@@ -12,7 +12,7 @@ core.Debug = Debug
 local db, iterate_bags, slot_sorter, copper_to_pretty_money, encode_bagslot,
 	decode_bagslot, pretty_bagslot_name, drop_bagslot, add_junk_to_tooltip,
 	link_to_id, item_value, item_value_bagslot, GetConsideredItemInfo, verify_slot_contents,
-	GetAppearanceAndSource, CanLearnAppearance, HasAppearance, CanTransmogItem
+	GetAppearanceAndSource, CanLearnAppearance, HasAppearance, CanTransmogItem, request_refresh
 
 -- compat:
 local PickupContainerItem = _G.PickupContainerItem or C_Container.PickupContainerItem
@@ -48,20 +48,19 @@ local slot_stacksizes = {}
 local slot_values = {}
 local slot_weightedvalues = {}
 local slot_valuesources = {}
+local item_location
 local slot_soulbound = setmetatable({}, {__index = function(self, bagslot)
 	local bag, slot = decode_bagslot(bagslot)
-	local is_soulbound = C_Item.IsBound(ItemLocation:CreateFromBagAndSlot(bag, slot))
+	if not item_location then
+		item_location = ItemLocation:CreateEmpty()
+	end
+	item_location:SetBagAndSlot(bag, slot)
+	local is_soulbound = C_Item.IsBound(item_location)
 	self[bagslot] = is_soulbound
 	return is_soulbound
 end,})
-local item_quest = setmetatable({}, {__index = function(self, itemid)
-	local bindType = select(14, C_Item.GetItemInfo(itemid))
-	local is_quest = bindType == Enum.ItemBind.Quest
-	if bindType ~= nil then -- just in case
-		self[itemid] = is_quest
-	end
-	return is_quest
-end,})
+local pending_items = {}
+local listening_item_info = false
 
 core.drop_slots = drop_slots
 core.sell_slots = sell_slots
@@ -98,9 +97,12 @@ function core:OnInitialize()
 	}, DEFAULT)
 	self.db = db
 	self:RegisterBucketEvent("BAG_UPDATE_DELAYED", 1)
-	self:RegisterBucketEvent("GET_ITEM_INFO_RECEIVED", 1)
 	self:RegisterEvent("MERCHANT_SHOW")
 	self:RegisterEvent("MERCHANT_CLOSED")
+end
+
+function core:OnDisable()
+	listening_item_info = false
 end
 
 function core:OnEnable()
@@ -123,8 +125,10 @@ function core:MERCHANT_CLOSED()
 end
 
 -- returns: price, source, vendorable
-function item_value(link, force_vendor)
-	local vendor = select(11, C_Item.GetItemInfo(link)) or 0
+function item_value(link, force_vendor, vendor)
+	if vendor == nil then
+		vendor = select(11, C_Item.GetItemInfo(link)) or 0
+	end
 	if db.profile.auction and GetAuctionBuyout and not force_vendor then
 		local auction = GetAuctionBuyout(link) or 0
 		if auction > vendor then
@@ -151,6 +155,7 @@ function core:BAG_UPDATE_DELAYED()
 	table.wipe(slot_weightedvalues)
 	table.wipe(slot_valuesources)
 	table.wipe(slot_soulbound)
+	table.wipe(pending_items)
 
 	local total, total_sell, total_drop = 0, 0, 0
 	player_level = UnitLevel('player')
@@ -179,12 +184,33 @@ function core:BAG_UPDATE_DELAYED()
 		end
 	end
 
+	if next(pending_items) then
+		if not listening_item_info then
+			self:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+			listening_item_info = true
+		end
+	elseif listening_item_info then
+		self:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
+		listening_item_info = false
+	end
+
 	table.sort(drop_slots, slot_sorter)
 	table.sort(sell_slots, slot_sorter)
 	Debug("Junk updated", #drop_slots, #sell_slots, total_drop, total_sell, total)
 	self.events:Fire("Junk_Update", #drop_slots, #sell_slots, total_drop, total_sell, total)
 end
-core.GET_ITEM_INFO_RECEIVED = core.BAG_UPDATE_DELAYED
+
+function core:GET_ITEM_INFO_RECEIVED(event, itemid, success)
+	if not pending_items[itemid] then return end
+	pending_items[itemid] = nil
+	if not next(pending_items) and listening_item_info then
+		self:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
+		listening_item_info = false
+	end
+	if success ~= false then
+		request_refresh()
+	end
+end
 
 -- The rest is utility functions used above:
 
@@ -290,14 +316,19 @@ function GetConsideredItemInfo(bag, slot)
 	local link = GetContainerItemLink(bag, slot)
 	if not link then return end -- empty slot!
 
-	-- name, link, quality, ilvl, required level, classstring, subclassstring, stacksize, equipslot, texture, value, class, subclass
-	local _, _, quality, ilvl, reqLevel, _, _, stacksize, _, _, _, class, subclass = C_Item.GetItemInfo(link)
-	if not quality then return end -- if we don't know the quality now, something weird is going on
-
+	-- name, link, quality, ilvl, required level, classstring, subclassstring, stacksize, equipslot, texture, value, class, subclass, bindType
+	local _, _, quality, ilvl, reqLevel, _, _, stacksize, _, _, vendor, class, subclass, bindType = C_Item.GetItemInfo(link)
 	local itemid = link_to_id(link)
+	if not quality then
+		if itemid then
+			pending_items[itemid] = true
+		end
+		return -- if we don't know the quality now, something weird is going on
+	end
+	if not itemid then return end
 
 	-- We outright shouldn't be trying to drop quest items
-	if item_quest[itemid] then
+	if bindType == Enum.ItemBind.Quest then
 		return
 	end
 
@@ -312,7 +343,7 @@ function GetConsideredItemInfo(bag, slot)
 		end
 	end
 
-	local value, source, sellable = item_value(link, quality < db.profile.auction_threshold or slot_soulbound[encode_bagslot(bag, slot)])
+	local value, source, sellable = item_value(link, quality < db.profile.auction_threshold or slot_soulbound[encode_bagslot(bag, slot)], vendor or 0)
 	if (not value) or value == 0 then
 		if db.profile.valueless or action then
 			-- forced things should _always_ go through, otherwise it depends on the valueless setting
@@ -322,12 +353,15 @@ function GetConsideredItemInfo(bag, slot)
 		end
 	end
 
+	local count
 	local info = C_Container.GetContainerItemInfo(bag, slot)
 	if info then
 		sellable = sellable and not info.hasNoValue
+		count = info.stackCount
+	else
+		count = select(2, GetContainerItemInfo(bag, slot))
 	end
 
-	local _, count = GetContainerItemInfo(bag, slot)
 	return itemid, link, count, stacksize, quality, value, source, action, sellable
 end
 
@@ -382,6 +416,9 @@ do
 		local canBeSource, noSourceReason = CanTransmogItem(itemID)
 		if canBeSource == nil or noSourceReason == 'NO_ITEM' then
 			-- data loading, don't cache this
+			if noSourceReason == 'NO_ITEM' then
+				pending_items[itemID] = true
+			end
 			return
 		end
 		if not canBeSource then
@@ -478,8 +515,7 @@ function pretty_bagslot_name(bagslot, show_name, show_count, force_count)
 	if show_name == nil then show_name = true end
 	if show_count == nil then show_count = true end
 	local link = slot_contents[bagslot]
-	local name = link:gsub("[%[%]]", "")
-	local max = select(8, C_Item.GetItemInfo(link)) or 1
+	local max = slot_stacksizes[bagslot] or select(8, C_Item.GetItemInfo(link)) or 1
 	return (show_name and link:gsub("[%[%]]", "") or '') ..
 		((show_name and show_count) and ' ' or '') ..
 		((show_count and (force_count or max > 1)) and (slot_counts[bagslot] .. '/' .. max) or '')
@@ -530,7 +566,6 @@ function decode_bagslot(int) return math.floor(int/100), int % 100 end
 core.encode_bagslot = encode_bagslot
 core.decode_bagslot = decode_bagslot
 
-local request_refresh
 do
 	local f
 	function request_refresh()
